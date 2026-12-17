@@ -1,0 +1,18 @@
+# Competition data (not shared here; download it after accepting the rules)
+data/
+*.zip
+
+# Outputs
+submission.csv
+outputs/
+oof_*.csv
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.ipynb_checkpoints/
+
+# Other folders in the workspace
+Bower-startup/
+.freebuff/
