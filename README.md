@@ -129,7 +129,14 @@ the held-out pseudo-domain):
 | weights+stable | 0.4919 | 0.5689 | 0.5076 | 0.5591 | 0.5319 | -0.0586 |
 
 Domain 2 used a 10-step cap because the fit did not converge (quasi-separation in
-some columns). Stable features give a small gain; domain-classifier weights hurt.
+some columns). Those Domain 2 numbers are approximate. Stable features give a small
+gain; domain-classifier weights hurt.
+
+Model comparison (Cox PH ridge vs. HistGradientBoosting survival, same 5 folds,
+penalizer 0.01). The boosted model underperformed Cox in this run.
+
+Note: boosting results are from the earlier quasi-drop-on run and are kept for
+reference only.
 
 ## Notes and next steps
 

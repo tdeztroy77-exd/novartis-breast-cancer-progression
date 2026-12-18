@@ -12,9 +12,17 @@ from .evaluate import harrell_c
 class Preprocessor:
     """Median fill, missing-value indicators, standard scaling, constant drop."""
 
-    def __init__(self, missing_indicator_min_frac: float = 0.05, drop_constant: bool = True):
+    def __init__(
+        self,
+        missing_indicator_min_frac: float = 0.05,
+        drop_constant: bool = True,
+        drop_quasi_constant: bool = False,
+        quasi_constant_max_freq: float = 0.99,
+    ):
         self.missing_indicator_min_frac = missing_indicator_min_frac
         self.drop_constant = drop_constant
+        self.drop_quasi_constant = drop_quasi_constant
+        self.quasi_constant_max_freq = quasi_constant_max_freq
 
     def fit(self, X: pd.DataFrame) -> "Preprocessor":
         X = X.apply(pd.to_numeric, errors="coerce")
@@ -27,6 +35,13 @@ class Preprocessor:
             self.features_ = [c for c in self.raw_columns_ if filled[c].nunique(dropna=False) > 1]
         else:
             self.features_ = list(self.raw_columns_)
+        if self.drop_quasi_constant:
+            kept = []
+            for c in self.features_:
+                top_freq = filled[c].value_counts(dropna=False, normalize=True).iloc[0]
+                if top_freq < self.quasi_constant_max_freq:
+                    kept.append(c)
+            self.features_ = kept if kept else self.features_
         filled = filled[self.features_]
 
         self.indicator_cols_ = [
@@ -62,6 +77,7 @@ def fit_cox(
     l1_ratio: float = 0.0,
     weights=None,
     fit_options=None,
+    max_retries: int = 3,
 ):
     """Fit the preprocessor and a penalized Cox model on the training rows.
 
@@ -71,29 +87,60 @@ def fit_cox(
     """
     pre = Preprocessor().fit(X_train)
     Z = pre.transform(X_train)
-    frame = Z.copy()
-    frame["_time"] = np.asarray(time, dtype=float)
-    frame["_event"] = np.asarray(event, dtype=int)
-    model = CoxPHFitter(penalizer=penalizer, l1_ratio=l1_ratio)
-    if weights is not None:
-        w = np.asarray(weights, dtype=float)
-        if len(w) != len(frame):
-            raise ValueError("weights length must match X_train rows")
-        if not np.all(np.isfinite(w)) or w.min() < 0 or w.sum() <= 0:
-            raise ValueError("weights must be finite, non-negative and not all zero")
-        frame["_w"] = w / w.mean()
-        model.fit(
-            frame, duration_col="_time", event_col="_event", weights_col="_w",
-            fit_options=fit_options or {},
-        )
-    else:
-        model.fit(frame, duration_col="_time", event_col="_event", fit_options=fit_options or {})
+
+    import warnings
+    import re
+
+    dropped = set()
+    pen = float(penalizer)
+    for attempt in range(max_retries):
+        frame = Z.copy()
+        frame["_time"] = np.asarray(time, dtype=float)
+        frame["_event"] = np.asarray(event, dtype=int)
+        model = CoxPHFitter(penalizer=pen, l1_ratio=l1_ratio)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            if weights is not None:
+                w = np.asarray(weights, dtype=float)
+                if len(w) != len(frame):
+                    raise ValueError("weights length must match X_train rows")
+                if not np.all(np.isfinite(w)) or w.min() < 0 or w.sum() <= 0:
+                    raise ValueError("weights must be finite, non-negative and not all zero")
+                frame["_w"] = w / w.mean()
+                model.fit(
+                    frame, duration_col="_time", event_col="_event", weights_col="_w",
+                    fit_options=fit_options or {},
+                )
+            else:
+                model.fit(frame, duration_col="_time", event_col="_event", fit_options=fit_options or {})
+        # Parse offending column names from convergence warnings.
+        bad = set()
+        for x in caught:
+            m = re.search(r"Column\s+(.+?)\s+have very low variance", str(x.message))
+            if m:
+                bad.add(m.group(1).strip())
+        nonconv = any("converg" in str(x.message).lower() for x in caught)
+        if not nonconv:
+            return pre, model
+        # Drop offending columns and retry with the same penalty.
+        if bad:
+            dropped |= bad
+            Z = Z[[c for c in Z.columns if c not in dropped]]
+            if Z.shape[1] == 0:
+                break
+            continue
+        # No named columns: strengthen the penalty and retry.
+        pen = pen * 10.0
     return pre, model
 
 
 def predict_risk(pre: Preprocessor, model: CoxPHFitter, X: pd.DataFrame) -> np.ndarray:
     """Higher value = higher risk = earlier progression."""
     Z = pre.transform(X)
+    # Use the model's actual training columns to avoid mismatches.
+    train_cols = [c for c in getattr(model, "params_", pd.Series()).index if c in Z.columns]
+    if train_cols:
+        Z = Z[train_cols]
     return model.predict_partial_hazard(Z).to_numpy(dtype=float)
 
 
