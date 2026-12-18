@@ -133,10 +133,12 @@ some columns). Those Domain 2 numbers are approximate. Stable features give a sm
 gain; domain-classifier weights hurt.
 
 Model comparison (Cox PH ridge vs. HistGradientBoosting survival, same 5 folds,
-penalizer 0.01). The boosted model underperformed Cox in this run.
+penalizer 0.01). The boosted model underperformed Cox.
 
-Note: boosting results are from the earlier quasi-drop-on run and are kept for
-reference only.
+| Model | OOF C-index (5-fold) | Mean fold | Notes |
+| --- | --- | --- | --- |
+| Cox PH (ridge) | 0.5928 | 0.5925 | warning-based column drop |
+| HistGradientBoosting | 0.5783 | 0.5801 | scikit-learn only |
 
 ## Notes and next steps
 
