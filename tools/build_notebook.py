@@ -74,6 +74,8 @@ PENALIZERS = [0.01, 0.1, 1.0]"""
     code(module_source("evaluate.py")),
     md("### Preprocessor and Cox PH model"),
     code(module_source("model.py")),
+    md("### Domain-shift tools (domain weights, stable features, medication segments)"),
+    code(module_source("domain.py")),
     md("## 3. Load data and build features"),
     code(
         """train = load_main(DATA_ROOT, "train")
@@ -107,10 +109,30 @@ for pen in PENALIZERS:
 best_pen = max(oof_scores, key=oof_scores.get)
 print(f"\nBest penalizer: {best_pen:g}  OOF C-index: {oof_scores[best_pen]:.4f}")"""
     ),
-    md("## 5. Fit on all training rows and write submission.csv"),
+    md("## 5. Domain adaptation toward trial patients, then write submission.csv"),
     code(
-        """pre, model = fit_cox(X, time, event, penalizer=best_pen)
-test_risk = predict_risk(pre, model, X_test)
+        """# Use test features only (no test labels) to adapt the registry-trained model
+# toward trial patients (STUDYTYPE = 1). Falls back to the plain baseline when
+# the test has too few trial rows.
+X_target = X_test.loc[test["STUDYTYPE"] == 1] if "STUDYTYPE" in test.columns else X_test
+
+# Domain weights are OFF by default: they lowered the C-index in the pseudo-domain CV.
+# Optional: weights, winfo = domain_weights(X, X_target, seed=SEED)
+weights, winfo = None, {"status": "disabled (default)"}
+mask, sinfo = feature_stability(X, X_target)
+cols = [c for c in feats if c in mask.index and bool(mask[c])] or list(feats)
+print("Domain weights:", winfo.get("status"))
+print(f"Stable features: {len(cols)}/{len(feats)} ({sinfo.get('status')})")
+
+seg_labels, seginfo = medication_segments(
+    test.loc[test["STUDYTYPE"] == 1].reset_index(drop=True), seed=SEED
+) if "STUDYTYPE" in test.columns else (np.array([]), {"status": "no STUDYTYPE"})
+print("Medication segments:", seginfo.get("status"), seginfo.get("sizes"))
+if len(seg_labels):
+    print(segment_summary(test.loc[test["STUDYTYPE"] == 1].reset_index(drop=True), seg_labels).to_string(index=False))
+
+pre, model = fit_cox(X[cols], time, event, penalizer=best_pen, weights=weights)
+test_risk = predict_risk(pre, model, X_test[cols])
 assert np.all(np.isfinite(test_risk))
 
 submission = pd.DataFrame({ID_COL: test[ID_COL].to_numpy(), "prediction": test_risk})
@@ -124,10 +146,12 @@ submission.head()"""
     md(
         """## 6. Next steps
 
-- Submit this baseline first, then check the public leaderboard.
-- The model learns only from `STUDYTYPE = 2` (real-world). The hidden test also has
-  `STUDYTYPE = 1` (trial) patients. Try a model that handles that shift.
-- Add stronger survival models (Random Survival Forest, gradient boosting with Cox loss).
+- The model learns only from `STUDYTYPE = 2` (real-world). Section 5 keeps only
+  features that are stable between registry and trial patients for `STUDYTYPE = 1`
+  (trial) patients, plus medication-profile segments. Domain-classifier weights
+  are off by default because they lowered the C-index in the pseudo-domain CV.
+- Add stronger survival models (Random Survival Forest, gradient boosting with Cox loss)
+  and trajectory features from the extra tables.
 - Read test files dynamically. Never hard-code row counts or `USUBJID` values."""
     ),
 ]

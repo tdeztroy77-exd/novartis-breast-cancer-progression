@@ -54,15 +54,40 @@ class Preprocessor:
         return pd.concat([scaled, indicators], axis=1)
 
 
-def fit_cox(X_train: pd.DataFrame, time, event, penalizer: float = 0.1, l1_ratio: float = 0.0):
-    """Fit the preprocessor and a penalized Cox model on the training rows."""
+def fit_cox(
+    X_train: pd.DataFrame,
+    time,
+    event,
+    penalizer: float = 0.1,
+    l1_ratio: float = 0.0,
+    weights=None,
+    fit_options=None,
+):
+    """Fit the preprocessor and a penalized Cox model on the training rows.
+
+    weights: optional non-negative row weights (for example domain-shift
+    importance weights). They are scaled to mean 1 so the penalizer keeps its
+    scale.
+    """
     pre = Preprocessor().fit(X_train)
     Z = pre.transform(X_train)
     frame = Z.copy()
     frame["_time"] = np.asarray(time, dtype=float)
     frame["_event"] = np.asarray(event, dtype=int)
     model = CoxPHFitter(penalizer=penalizer, l1_ratio=l1_ratio)
-    model.fit(frame, duration_col="_time", event_col="_event")
+    if weights is not None:
+        w = np.asarray(weights, dtype=float)
+        if len(w) != len(frame):
+            raise ValueError("weights length must match X_train rows")
+        if not np.all(np.isfinite(w)) or w.min() < 0 or w.sum() <= 0:
+            raise ValueError("weights must be finite, non-negative and not all zero")
+        frame["_w"] = w / w.mean()
+        model.fit(
+            frame, duration_col="_time", event_col="_event", weights_col="_w",
+            fit_options=fit_options or {},
+        )
+    else:
+        model.fit(frame, duration_col="_time", event_col="_event", fit_options=fit_options or {})
     return pre, model
 
 

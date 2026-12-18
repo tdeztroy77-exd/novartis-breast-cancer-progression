@@ -30,14 +30,36 @@ The task is to rank patients by the risk that their advanced breast cancer gets 
    C-index. The same code computes the domain-stratified metric when both study types
    are present.
 
+## Domain shift (trial patients)
+
+Training data has only registry patients (`STUDYTYPE = 2`); the hidden test also has
+trial patients (`STUDYTYPE = 1`). `src/domain.py` uses test features only (never test
+labels) to adapt the model:
+
+1. **Stable features** (on by default): keep only features whose distribution is
+   stable across the two study types. Unstable features, such as study-specific
+   columns that are all zero in train, are dropped.
+2. **Medication segments** (on by default): segment trial patients by their `CMATC_*`
+   medication profile. An optional segment risk prior can nudge risk between segments.
+3. **Domain-classifier weights** (off by default): reweight training rows toward the
+   trial distribution. They are off because they lowered the C-index in the
+   pseudo-domain CV (see the table below).
+
+The local test has only 3 trial rows, so the adaptation falls back to the plain
+baseline locally. It runs on the real Kaggle test where trial rows are many.
+
 ## Repo layout
 
 ```
 run_baseline.py          Train, cross-validate, write submission.csv
+run_domain_shift.py      Domain-adapted Cox model (local CSV only, no submit)
+run_domain_cv.py         Pseudo-domain CV for the domain-shift tools
 src/data.py              Load train/test and the 8 extra tables
 src/features.py          Patient-level feature engineering from the extra tables
 src/evaluate.py          Harrell C-index and domain-stratified C-index
 src/model.py             Preprocessor, Cox fit/predict, 5-fold CV
+src/domain.py            Domain weights, stable features, medication segments
+src/domain_cv.py         Pseudo-domain CV for the domain-shift tools
 notebooks/novartis_baseline.ipynb   Self-contained Kaggle notebook (internet off)
 tools/build_notebook.py  Rebuild the notebook from src/ modules
 requirements.txt
@@ -63,6 +85,24 @@ requirements.txt
    The script prints the C-index for each penalizer value, the out-of-fold score,
    and writes `submission.csv` with columns `USUBJID,prediction`.
 
+3. Run the domain-shift model (local file only, never submits):
+
+   ```bash
+   python run_domain_shift.py --data-root data --out submission_domain_shift.csv
+   ```
+
+   Add `--weights` to enable domain-classifier weights, `--segment-prior` to enable
+   the experimental segment risk prior, or `--no-stability` to disable the
+   stable-feature filter.
+
+4. Measure the domain-shift tools with a pseudo-domain CV on the training data:
+
+   ```bash
+   python run_domain_cv.py --data-root data --penalizer 0.1 --out outputs/domain_shift_cv.csv
+   ```
+
+   Add `--max-steps 10` if a fit does not converge in time.
+
 ## Kaggle notebook
 
 `notebooks/novartis_baseline.ipynb` contains the same pipeline in one notebook.
@@ -76,7 +116,20 @@ Fill this table after each run.
 
 | Version | Model | OOF C-index (5-fold) | Public LB | Notes |
 | --- | --- | --- | --- | --- |
-| baseline | Cox PH | _to run_ | _to submit_ | all features + table summaries |
+| baseline | Cox PH | 0.5953 | _to submit_ | all features + table summaries, penalizer 0.01 |
+
+Domain-shift pseudo-domain CV (4 pseudo study types inside train, Harrell C-index on
+the held-out pseudo-domain):
+
+| Variant | Domain 0 (n=241) | Domain 1 (n=607) | Domain 2 (n=74) | Domain 3 (n=224) | Mean | Gain vs base |
+| --- | --- | --- | --- | --- | --- | --- |
+| base | 0.5759 | 0.5744 | 0.5927 | 0.6187 | 0.5904 | 0.0000 |
+| weights | 0.4825 | 0.5581 | 0.4723 | 0.4931 | 0.5015 | -0.0889 |
+| stable | 0.5772 | 0.5808 | 0.6335 | 0.6079 | 0.5998 | +0.0094 |
+| weights+stable | 0.4919 | 0.5689 | 0.5076 | 0.5591 | 0.5319 | -0.0586 |
+
+Domain 2 used a 10-step cap because the fit did not converge (quasi-separation in
+some columns). Stable features give a small gain; domain-classifier weights hurt.
 
 ## Notes and next steps
 
@@ -86,4 +139,6 @@ Fill this table after each run.
 - Ideas after the baseline: stronger survival models (Random Survival Forest,
   Gradient Boosting with Cox objective), better feature selection, extra table
   trends (last minus first), and a study-shift strategy for `STUDYTYPE = 1`.
+- Domain-classifier weights are off by default; stable features are on by default.
 - Do not commit or upload the competition data. It is subject to the competition rules.
+- Nothing has been submitted to Kaggle.

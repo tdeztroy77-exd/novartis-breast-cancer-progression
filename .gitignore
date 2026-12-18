@@ -3,7 +3,7 @@ data/
 *.zip
 
 # Outputs
-submission.csv
+submission*.csv
 outputs/
 oof_*.csv
 
